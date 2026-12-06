@@ -273,12 +273,14 @@
         .ba-stage .ba-timer { grid-column: 1 / -1; order: -1; }
         .ba-chips .ba-chip-mid { display: none; }
       }
-      @media (max-width: 1023px) {
-        @media (max-width: 1023px) {
-        .ba-cam { aspect-ratio: 4 / 3; max-height: none; }
-        .ba-cam video,
-        #localCubeVideo, #remoteCubeVideo, #modalCamPreview {
-          object-fit: contain;
+      @media (max-width: 640px) {
+       @media (max-width: 1023px) {
+         .ba-cam { aspect-ratio: 4 / 3; max-height: 60vh; }
+      .ba-cam video,
+      #localCubeVideo, #remoteCubeVideo, #modalCamPreview {
+        object-fit: contain;
+        background: #000;
+      }
 
       /* Touch pads: stop the browser from scrolling/zooming so multi-touch pads never get cancelled */
       #virtualLeftPad, #virtualRightPad { touch-action: none; -webkit-user-select: none; user-select: none; }
