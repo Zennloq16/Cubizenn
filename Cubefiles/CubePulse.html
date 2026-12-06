@@ -266,7 +266,7 @@
       .ba-chat input { flex: 1; min-width: 0; padding: 7px 10px; border-radius: 8px; font-size: 12px; outline: none; background: var(--bg-secondary); border: 1px solid var(--border-color); color: var(--text-primary); }
       .ba-unread { position: absolute; top: 4px; right: 4px; width: 9px; height: 9px; border-radius: 99px; background: #ef4444; display: none; }
 
-      @media (max-width: 1023px) {
+     @media (max-width: 1023px) {
         .ba-main { grid-template-columns: 1fr 1fr; }
         .ba-main > .ba-center { grid-column: 1 / -1; order: -1; }
         .ba-stage, .ba-chips { grid-template-columns: 1fr 1fr; }
@@ -274,14 +274,19 @@
         .ba-chips .ba-chip-mid { display: none; }
       }
       @media (max-width: 640px) {
-       @media (max-width: 1023px) {
-         .ba-cam { aspect-ratio: 4 / 3; max-height: 60vh; }
+        .ba-top { grid-template-columns: auto 1fr; }
+        .ba-top .ba-right { grid-column: 1 / -1; justify-content: flex-end; flex-wrap: wrap; }
+        .ba-main { grid-template-columns: 1fr; }
+        .ba-stage, .ba-chips { grid-template-columns: 1fr; }
+      }
+
+      /* camera framing: same on laptop and mobile */
+      .ba-cam { aspect-ratio: 4 / 3; max-height: 60vh; }
       .ba-cam video,
       #localCubeVideo, #remoteCubeVideo, #modalCamPreview {
         object-fit: contain;
         background: #000;
       }
-
       /* Touch pads: stop the browser from scrolling/zooming so multi-touch pads never get cancelled */
       #virtualLeftPad, #virtualRightPad { touch-action: none; -webkit-user-select: none; user-select: none; }
       body[data-input-mode="dualpad"] #timerTouchStage {
