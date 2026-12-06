@@ -69,6 +69,23 @@ app.use((req, res) => {
 
 // Relay room messages & WebRTC signaling between 1v1 opponents
 const rooms = new Map();
+const roomStats = new Map();
+
+function computeRoomStats(times) {
+  if (!times || !times.length) {
+    return { count: 0, best: null, worst: null, avg: null, ao5: null };
+  }
+  const best = Math.min(...times);
+  const worst = Math.max(...times);
+  const avg = Math.round(times.reduce((a, b) => a + b, 0) / times.length);
+  let ao5 = null;
+  if (times.length >= 5) {
+    const last5 = [...times.slice(-5)].sort((a, b) => a - b);
+    const mid3 = last5.slice(1, 4);
+    ao5 = Math.round(mid3.reduce((a, b) => a + b, 0) / 3);
+  }
+  return { count: times.length, best, worst, avg, ao5 };
+}
 
 wss.on('connection', (ws) => {
   let joinedRoom = null;
@@ -93,9 +110,66 @@ wss.on('connection', (ws) => {
         rooms.get(code).add(ws);
       }
 
+      if (!roomStats.has(code)) {
+        roomStats.set(code, { players: {}, rounds: [] });
+      }
+      const state = roomStats.get(code);
+
+      if (data.type === 'reset') {
+        state.rounds = [];
+        for (const key of Object.keys(state.players)) {
+          state.players[key].times = [];
+          state.players[key].sets = 0;
+        }
+      } else if (data.type === 'solve' && typeof data.timeMs === 'number' && data.timeMs > 0) {
+        const player = String(data.player || 'Player');
+        if (!state.players[player]) {
+          state.players[player] = { times: [], sets: 0 };
+        }
+        state.players[player].times.push(data.timeMs);
+
+        // Pair latest solve into open round to compute round winner & set score
+        const openRound = state.rounds.find(r => r[player] === undefined);
+        if (openRound) {
+          openRound[player] = data.timeMs;
+          const entries = Object.entries(openRound).filter(([k]) => k !== 'winner');
+          if (entries.length >= 2 && !openRound.winner) {
+            entries.sort((a, b) => a[1] - b[1]);
+            if (entries[0][1] < entries[1][1]) {
+              openRound.winner = entries[0][0];
+              state.players[openRound.winner].sets += 1;
+            }
+          }
+        } else {
+          state.rounds.push({ [player]: data.timeMs, winner: null });
+        }
+      }
+
       for (const client of rooms.get(code)) {
         if (client !== ws && client.readyState === 1) {
           client.send(JSON.stringify(data));
+        }
+      }
+
+      // Broadcast updated results & stats to all clients in the room
+      if (data.type === 'solve' || data.type === 'reset' || data.type === 'hello') {
+        const summary = {};
+        for (const [name, pData] of Object.entries(state.players)) {
+          summary[name] = {
+            sets: pData.sets,
+            ...computeRoomStats(pData.times)
+          };
+        }
+        const statsPayload = JSON.stringify({
+          type: 'stats_update',
+          room: code,
+          players: summary,
+          rounds: state.rounds
+        });
+        for (const client of rooms.get(code)) {
+          if (client.readyState === 1) {
+            client.send(statsPayload);
+          }
         }
       }
     }
@@ -106,6 +180,7 @@ wss.on('connection', (ws) => {
       rooms.get(joinedRoom).delete(ws);
       if (rooms.get(joinedRoom).size === 0) {
         rooms.delete(joinedRoom);
+        roomStats.delete(joinedRoom);
       }
     }
   });
