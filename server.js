@@ -195,4 +195,5 @@ wss.on('connection', (ws) => {
 
 const PORT = process.env.PORT || 10000;
 server.listen(PORT, () => {
-  console.log(`CubiZenn server runn
+  console.log(`CubiZenn server running on port ${PORT}`);
+});
