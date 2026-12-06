@@ -299,7 +299,22 @@
       }
       body[data-input-mode="dualpad"] #timerTouchStage::before { content: "LEFT HAND"; left: 16px; }
       body[data-input-mode="dualpad"] #timerTouchStage::after { content: "RIGHT HAND"; right: 16px; }
-      .pad-down { border-style: solid !important; }
+       .pad-down { border-style: solid !important; }
+
+      /* ===== MOBILE ARENA: big stacked cameras ===== */
+      @media (max-width: 640px) {
+        #battleArena { padding: 8px 8px 28px; }
+        .ba-stage { grid-template-columns: 1fr; gap: 10px; }
+        .ba-stage .ba-timer { order: -1; }
+        #battleArena .ba-cam {
+          aspect-ratio: 4 / 3;
+          max-height: none;
+          width: 100%;
+        }
+        #battleArena .ba-cam video { object-fit: contain; background: #000; }
+        .ba-timer .d { font-size: clamp(40px, 14vw, 60px); }
+        .ba-chips { grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+      }
     </style>
   </head>
   <body class="min-h-screen flex flex-col">
