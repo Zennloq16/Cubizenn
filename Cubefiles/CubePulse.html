@@ -215,7 +215,7 @@
       .ba-stat span { font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 800; }
 
       .ba-banner { text-align: center; font-weight: 700; font-size: 17px; padding: 12px 14px; margin-bottom: 12px; }
-      .ba-scr-head { display: flex; align-items: center; justify-content: space-between; font-size: 11px; font-weight: 800; letter-spacing: .14em; color: var(--accent-color); margin-bottom: 8px; }
+      .ba-scr-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 800; letter-spacing: .14em; color: var(--accent-color); margin-bottom: 8px; }
       .ba-scr-head i { font-style: normal; font-family: 'JetBrains Mono', monospace; color: var(--text-secondary); background: rgba(0,0,0,.3); padding: 1px 7px; border-radius: 6px; }
       .ba-scramble { background: rgba(0,0,0,.32); border-radius: 10px; padding: 12px; text-align: center; font-family: 'JetBrains Mono', monospace; font-weight: 700; font-size: clamp(14px, 1.7vw, 21px); letter-spacing: .04em; line-height: 1.6; word-spacing: .35em; }
       .ba-tbl { width: 100%; font-size: 12px; border-collapse: separate; border-spacing: 0 4px; }
@@ -298,22 +298,7 @@
       }
       body[data-input-mode="dualpad"] #timerTouchStage::before { content: "LEFT HAND"; left: 16px; }
       body[data-input-mode="dualpad"] #timerTouchStage::after { content: "RIGHT HAND"; right: 16px; }
-       .pad-down { border-style: solid !important; }
-
-      /* ===== MOBILE ARENA: big stacked cameras ===== */
-      @media (max-width: 640px) {
-        #battleArena { padding: 8px 8px 28px; }
-        .ba-stage { grid-template-columns: 1fr; gap: 10px; }
-        .ba-stage .ba-timer { order: -1; }
-        #battleArena .ba-cam {
-          aspect-ratio: 4 / 3;
-          max-height: none;
-          width: 100%;
-        }
-        #battleArena .ba-cam video { object-fit: contain; background: #000; }
-        .ba-timer .d { font-size: clamp(40px, 14vw, 60px); }
-        .ba-chips { grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
-      }
+       pad-down { border-style: solid !important; }
     </style>
   </head>
   <body class="min-h-screen flex flex-col">
