@@ -9,6 +9,12 @@ const app = express();
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server });
 
+// Allow mobile browsers (iOS Safari / Android Chrome) to access front & rear cameras
+app.use((req, res, next) => {
+  res.setHeader('Permissions-Policy', 'camera=*, microphone=*');
+  next();
+});
+
 // Serve static files from Cubefiles, public, and the root directory
 const foldersToServe = [
   path.join(__dirname, 'Cubefiles'),
@@ -152,7 +158,7 @@ wss.on('connection', (ws) => {
       }
 
       // Broadcast updated results & stats to all clients in the room
-      if (data.type === 'solve' || data.type === 'reset' || data.type === 'hello') {
+      if (data.type === 'solve' || data.type === 'reset' || data.type === 'hello' || data.type === 'camera_facing') {
         const summary = {};
         for (const [name, pData] of Object.entries(state.players)) {
           summary[name] = {
