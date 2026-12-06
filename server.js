@@ -30,13 +30,23 @@ function resolveEntryHtml() {
   return null;
 }
 
-app.get('*', (req, res) => {
-  const htmlPath = resolveEntryHtml();
-  if (htmlPath) {
-    res.sendFile(htmlPath);
-  } else {
-    const filesInRoot = fs.readdirSync(__dirname).join(', ');
-    res.status(404).send(`HTML entry file not found. Files in repo root: [${filesInRoot}]. Upload index.html to the repo root or public/ folder.`);
+// Use app.use fallback so it works on both Express v4 and Express v5 without wildcard PathError
+app.use((req, res) => {
+  try {
+    const htmlPath = resolveEntryHtml();
+    if (htmlPath) {
+      const html = fs.readFileSync(htmlPath, 'utf8');
+      res.status(200).type('html').send(html);
+    } else {
+      const filesInRoot = fs.readdirSync(__dirname).join(', ');
+      const filesInPublic = fs.existsSync(publicDir) ? fs.readdirSync(publicDir).join(', ') : 'none';
+      res.status(404).send(
+        `HTML file not found.\nRepo root files: [${filesInRoot}]\nPublic folder files: [${filesInPublic}]\nPlease upload index.html to your GitHub repo.`
+      );
+    }
+  } catch (err) {
+    console.error('Route error:', err);
+    res.status(500).send(`Server error: ${err.message}`);
   }
 });
 
