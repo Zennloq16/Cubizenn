@@ -5029,7 +5029,7 @@
           try {
             const videoConstraint = deviceId
               ? { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }
-              : { facingMode: { ideal: 'user' }, width: { ideal: 1280 }, height: { ideal: 720 } };
+              : { facingMode: { ideal: 'user' }, width: { ideal: 1280 }, height: { ideal: 720 }, aspectRatio: { ideal: 16 / 9 } };
 
             const vidStream = await navigator.mediaDevices.getUserMedia({ video: videoConstraint });
             if (!this.mediaStream) this.mediaStream = new MediaStream();
