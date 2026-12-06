@@ -1,0 +1,12 @@
+{
+  "name": "cubizenn-server",
+  "version": "1.0.0",
+  "description": "Serves CubiZenn and the PeerJS signaling server for 1v1 rooms",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=18" },
+  "dependencies": {
+    "express": "^4.19.2",
+    "peer": "^1.0.2"
+  }
+}
