@@ -274,12 +274,11 @@
         .ba-chips .ba-chip-mid { display: none; }
       }
       @media (max-width: 640px) {
-        .ba-top { grid-template-columns: auto 1fr; }
-        .ba-top .ba-right { grid-column: 1 / -1; justify-content: flex-end; flex-wrap: wrap; }
-        .ba-main { grid-template-columns: 1fr; }
-        .ba-stage, .ba-chips { grid-template-columns: 1fr; }
-        .ba-cam { max-height: 32vh; }
-      }
+        @media (max-width: 1023px) {
+        .ba-cam { aspect-ratio: 4 / 3; max-height: none; }
+        .ba-cam video,
+        #localCubeVideo, #remoteCubeVideo, #modalCamPreview {
+          object-fit: contain;
 
       /* Touch pads: stop the browser from scrolling/zooming so multi-touch pads never get cancelled */
       #virtualLeftPad, #virtualRightPad { touch-action: none; -webkit-user-select: none; user-select: none; }
