@@ -9,16 +9,24 @@ const app = express();
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server });
 
-// Serve static files from both /public (if present) and the root directory
-const publicDir = path.join(__dirname, 'public');
-if (fs.existsSync(publicDir)) {
-  app.use(express.static(publicDir));
+// Serve static files from Cubefiles, public, and the root directory
+const foldersToServe = [
+  path.join(__dirname, 'Cubefiles'),
+  path.join(__dirname, 'public'),
+  __dirname
+];
+for (const dir of foldersToServe) {
+  if (fs.existsSync(dir)) {
+    app.use(express.static(dir));
+  }
 }
-app.use(express.static(__dirname));
 
-// Find the main HTML file regardless of whether it's named index.html or CubePulse.html
+// Find the main HTML file inside Cubefiles/, public/, or root
 function resolveEntryHtml() {
   const candidates = [
+    path.join(__dirname, 'Cubefiles', 'CubePulse.html'),
+    path.join(__dirname, 'Cubefiles', 'index.html'),
+    path.join(__dirname, 'Cubefiles', 'CubiZenn.html'),
     path.join(__dirname, 'public', 'CubePulse.html'),
     path.join(__dirname, 'public', 'index.html'),
     path.join(__dirname, 'CubePulse.html'),
@@ -27,6 +35,14 @@ function resolveEntryHtml() {
   for (const filePath of candidates) {
     if (fs.existsSync(filePath)) return filePath;
   }
+
+  // Fallback: pick the first .html file inside Cubefiles/ if named something else
+  const cubeDir = path.join(__dirname, 'Cubefiles');
+  if (fs.existsSync(cubeDir)) {
+    const htmlFile = fs.readdirSync(cubeDir).find(f => f.toLowerCase().endsWith('.html'));
+    if (htmlFile) return path.join(cubeDir, htmlFile);
+  }
+
   return null;
 }
 
@@ -39,9 +55,10 @@ app.use((req, res) => {
       res.status(200).type('html').send(html);
     } else {
       const filesInRoot = fs.readdirSync(__dirname).join(', ');
-      const filesInPublic = fs.existsSync(publicDir) ? fs.readdirSync(publicDir).join(', ') : 'none';
+      const cubeDir = path.join(__dirname, 'Cubefiles');
+      const filesInCube = fs.existsSync(cubeDir) ? fs.readdirSync(cubeDir).join(', ') : 'none';
       res.status(404).send(
-        `HTML file not found.\nRepo root files: [${filesInRoot}]\nPublic folder files: [${filesInPublic}]\nPlease upload index.html to your GitHub repo.`
+        `HTML file not found.\nRepo root files: [${filesInRoot}]\nCubefiles folder: [${filesInCube}]`
       );
     }
   } catch (err) {
