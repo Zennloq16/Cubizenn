@@ -9,9 +9,9 @@ const app = express();
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server });
 
-// Allow mobile browsers (iOS Safari / Android Chrome) to access front & rear cameras
+// Allow mobile browsers (iOS Safari / Android Chrome) to access front camera & microphone
 app.use((req, res, next) => {
-  res.setHeader('Permissions-Policy', 'camera=*, microphone=*');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self)');
   next();
 });
 
