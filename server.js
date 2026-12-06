@@ -11,7 +11,8 @@ const wss = new WebSocketServer({ server });
 
 // Allow mobile browsers (iOS Safari / Android Chrome) to access front camera & microphone
 app.use((req, res, next) => {
-  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self)');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), display-capture=(self)');
+  res.setHeader('Feature-Policy', "camera 'self'; microphone 'self'");
   next();
 });
 
@@ -194,5 +195,4 @@ wss.on('connection', (ws) => {
 
 const PORT = process.env.PORT || 10000;
 server.listen(PORT, () => {
-  console.log(`CubiZenn server running on port ${PORT}`);
-});
+  console.log(`CubiZenn server runn
