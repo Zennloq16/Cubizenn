@@ -782,6 +782,7 @@
             <span id="voiceLinkStatus" class="font-mono theme-text-muted">Voice link: idle</span>
             <button type="button" id="hearFriendBtn" onclick="LiveRoomEngine.resumeRemoteAudio(true)" class="px-2.5 py-1 rounded-lg font-bold theme-accent-bg hidden">🔊 Tap to hear friend</button>
             <button type="button" onclick="LiveRoomEngine.reconnectMedia()" class="px-2.5 py-1 rounded-lg font-bold" style="background-color: var(--bg-secondary); border: 1px solid var(--border-color);">Reconnect voice/cam</button>
+            <button type="button" onclick="LiveRoomEngine.promptTurn()" class="px-2.5 py-1 rounded-lg font-bold" style="background-color: var(--bg-secondary); border: 1px solid var(--border-color);">Set TURN</button>
           </div>
 
           <!-- Snapshot & Camera Preview -->
@@ -4877,20 +4878,47 @@
         camBusy: false,
 
         iceConfig() {
+          // Custom TURN (recommended): set once with LiveRoomEngine.setTurn() or the "Set TURN" button.
+          let custom = [];
+          try { custom = JSON.parse(localStorage.getItem('cubepulse_turn') || '[]') || []; } catch (e) { custom = []; }
+          if (window.CUBEPULSE_TURN) custom = custom.concat(window.CUBEPULSE_TURN);
           return {
             iceServers: [
+              ...custom,
               { urls: 'stun:stun.l.google.com:19302' },
               { urls: 'stun:stun1.l.google.com:19302' },
               { urls: 'stun:global.stun.twilio.com:3478' },
-              // Public relay so mobile data / strict NAT can still connect.
-              // For production reliability replace with your own TURN credentials.
+              { urls: 'stun:stun.cloudflare.com:3478' },
+              // Public fallback relays (free, best-effort; may be rate-limited or offline).
               { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
               { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
               { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
-              { urls: 'turns:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' }
+              { urls: 'turns:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
+              { urls: 'turn:staticauth.openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayprojectsecret' },
+              { urls: 'turn:staticauth.openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayprojectsecret' },
+              { urls: 'turns:staticauth.openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayprojectsecret' }
             ],
+            iceCandidatePoolSize: 4,
             sdpSemantics: 'unified-plan'
           };
+        },
+
+        setTurn(urls, username, credential) {
+          if (urls === null || urls === '') { localStorage.removeItem('cubepulse_turn'); showToast('Custom TURN cleared.'); return; }
+          const list = String(urls).split(',').map(u => u.trim()).filter(Boolean);
+          localStorage.setItem('cubepulse_turn', JSON.stringify([{ urls: list, username, credential }]));
+          showToast('TURN saved. Rejoin the room (both players) to use it.');
+        },
+
+        promptTurn() {
+          const urls = prompt('TURN URL(s), comma-separated (e.g. turn:global.relay.metered.ca:443?transport=tcp). Leave empty to clear:', '');
+          if (urls === null) return;
+          if (!urls.trim()) { this.setTurn(null); return; }
+          const user = prompt('TURN username:', '');
+          if (user === null) return;
+          const cred = prompt('TURN credential/password:', '');
+          if (cred === null) return;
+          this.setTurn(urls, user, cred);
         },
 
         hostId(code) { return 'cubizenn-' + String(code).toLowerCase().replace(/[^a-z0-9]/g, '') + '-host'; },
@@ -5081,10 +5109,10 @@
             const upd = () => {
               this.setVoiceLink(dir, pc.iceConnectionState);
               if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') this.mediaRetry = 0;
-              if (pc.iceConnectionState === 'failed' && dir === 'out' && this.mediaRetry < 3) {
+              if ((pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'disconnected') && dir === 'out' && this.mediaRetry < 5) {
                 this.mediaRetry++;
                 showToast('Voice link failed, retrying…');
-                setTimeout(() => this.publishMedia(true), 1200);
+                setTimeout(() => { if (this.linkState.out !== 'connected' && this.linkState.out !== 'completed') this.publishMedia(true); }, 2500);
               }
             };
             pc.addEventListener('iceconnectionstatechange', upd);
