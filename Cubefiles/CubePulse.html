@@ -758,6 +758,9 @@
               <select id="cameraDeviceSelect" onchange="LiveRoomEngine.switchCamera(this.value)" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold outline-none" style="background-color: var(--bg-secondary); border: 1px solid var(--border-color); color: var(--text-primary);">
                 <option value="">Default Camera</option>
               </select>
+              <select id="micDeviceSelect" onchange="LiveRoomEngine.switchMic(this.value)" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold outline-none" style="background-color: var(--bg-secondary); border: 1px solid var(--border-color); color: var(--text-primary); max-width: 12rem;">
+                <option value="">Default Microphone</option>
+              </select>
             </div>
           </div>
 
@@ -767,6 +770,18 @@
             <div class="flex-1 h-2 rounded-full overflow-hidden" style="background-color: var(--bg-secondary);">
               <div id="voiceLevelBar" class="h-full w-0 transition-all duration-75" style="background-color: var(--accent-color);"></div>
             </div>
+          </div>
+          <div class="flex items-center gap-2 text-xs">
+            <span class="theme-text-muted shrink-0">Friend Voice:</span>
+            <div class="flex-1 h-2 rounded-full overflow-hidden" style="background-color: var(--bg-secondary);">
+              <div id="remoteVoiceBar" class="h-full w-0 transition-all duration-75" style="background-color: #22c55e;"></div>
+            </div>
+            <span id="remoteVoiceTag" class="font-mono theme-text-muted shrink-0">mic: -</span>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 text-[11px]">
+            <span id="voiceLinkStatus" class="font-mono theme-text-muted">Voice link: idle</span>
+            <button type="button" id="hearFriendBtn" onclick="LiveRoomEngine.resumeRemoteAudio(true)" class="px-2.5 py-1 rounded-lg font-bold theme-accent-bg hidden">🔊 Tap to hear friend</button>
+            <button type="button" onclick="LiveRoomEngine.reconnectMedia()" class="px-2.5 py-1 rounded-lg font-bold" style="background-color: var(--bg-secondary); border: 1px solid var(--border-color);">Reconnect voice/cam</button>
           </div>
 
           <!-- Snapshot & Camera Preview -->
@@ -4848,6 +4863,18 @@
         remoteAudioEl: null,
         retryTimer: null,
         retryCount: 0,
+        peerMicOn: false,
+        peerCamOn: false,
+        linkState: { out: 'idle', in: 'idle' },
+        mediaRetry: 0,
+        lastPublish: 0,
+        lastNeed: 0,
+        watchdog: null,
+        remoteCtx: null,
+        remoteAnalyser: null,
+        remoteMeterRaf: null,
+        unlockBound: false,
+        camBusy: false,
 
         iceConfig() {
           return {
@@ -4859,7 +4886,8 @@
               // For production reliability replace with your own TURN credentials.
               { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
               { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
-              { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' }
+              { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
+              { urls: 'turns:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' }
             ],
             sdpSemantics: 'unified-plan'
           };
@@ -4898,6 +4926,8 @@
           if (!window.isSecureContext) {
             showToast('Voice/camera need HTTPS. Open the site over https://');
           }
+          this.bindAudioUnlock();
+          this.startWatchdog();
           this.startPeer(code);
           showToast(`1v1 Room ${code} ready!`);
         },
@@ -4985,7 +5015,8 @@
             document.getElementById('roomConnectionBadge').textContent = `Status: Connected in Room ${this.roomCode}`;
             this.setPeerStatus('Friend connected', '#4ade80');
             this.broadcast({ type: 'hello', name: this.getPlayerName(), scramble: AppState.scramble, host: this.isHost });
-            this.publishMedia();
+            this.mediaRetry = 0;
+            this.publishMedia(true);
           });
           c.on('data', (data) => this.handleRoomMessage(data));
           c.on('close', () => {
@@ -5001,20 +5032,72 @@
         },
 
         // ---------- media over WebRTC ----------
-        publishMedia() {
+        sendMediaState() {
+          this.broadcast({ type: 'media', mic: !!this.micEnabled, cam: !!this.camEnabled });
+        },
+
+        publishMedia(force) {
+          this.sendMediaState();
           if (!this.peer || !this.conn || !this.conn.open) return;
+          const now = Date.now();
+          if (!force && now - this.lastPublish < 400) {
+            clearTimeout(this._pubT);
+            this._pubT = setTimeout(() => this.publishMedia(true), 450);
+            return;
+          }
+          this.lastPublish = now;
           if (this.outCall) { try { this.outCall.close(); } catch (e) {} this.outCall = null; }
           const tracks = this.mediaStream ? this.mediaStream.getTracks().filter(t => t.readyState === 'live') : [];
-          if (!tracks.length) return;
+          if (!tracks.length) { this.setVoiceLink('out', 'idle'); return; }
           const out = new MediaStream(tracks);
           try {
-            this.outCall = this.peer.call(this.conn.peer, out, { metadata: { name: this.getPlayerName() } });
+            const call = this.peer.call(this.conn.peer, out, { metadata: { name: this.getPlayerName() } });
+            this.outCall = call;
+            this.watchPc(call, 'out');
           } catch (e) { console.warn('call failed', e); }
+        },
+
+        reconnectMedia() {
+          this.mediaRetry = 0;
+          if (this.conn && this.conn.open) {
+            this.publishMedia(true);
+            this.broadcast({ type: 'needmedia' });
+            showToast('Reconnecting voice/camera…');
+          } else {
+            showToast('Not connected to your friend yet.');
+          }
+        },
+
+        setVoiceLink(dir, state) {
+          this.linkState[dir] = state;
+          const el = document.getElementById('voiceLinkStatus');
+          if (el) el.textContent = `Voice link — sending: ${this.linkState.out} · receiving: ${this.linkState.in}`;
+        },
+
+        watchPc(call, dir) {
+          const hook = () => {
+            const pc = call.peerConnection;
+            if (!pc) return false;
+            const upd = () => {
+              this.setVoiceLink(dir, pc.iceConnectionState);
+              if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') this.mediaRetry = 0;
+              if (pc.iceConnectionState === 'failed' && dir === 'out' && this.mediaRetry < 3) {
+                this.mediaRetry++;
+                showToast('Voice link failed, retrying…');
+                setTimeout(() => this.publishMedia(true), 1200);
+              }
+            };
+            pc.addEventListener('iceconnectionstatechange', upd);
+            upd();
+            return true;
+          };
+          if (!hook()) setTimeout(hook, 300);
         },
 
         attachIncomingCall(call) {
           if (this.inCall && this.inCall !== call) { try { this.inCall.close(); } catch (e) {} }
           this.inCall = call;
+          this.watchPc(call, 'in');
           call.on('stream', (stream) => this.showRemoteStream(stream));
           call.on('close', () => { if (this.inCall === call) { this.inCall = null; this.clearRemoteMedia(); } });
           call.on('error', () => {});
@@ -5025,10 +5108,37 @@
           const a = document.createElement('audio');
           a.autoplay = true;
           a.setAttribute('playsinline', '');
-          a.style.display = 'none';
+          a.volume = 1;
+          a.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;pointer-events:none;';
+          a.addEventListener('playing', () => document.getElementById('hearFriendBtn')?.classList.add('hidden'));
           document.body.appendChild(a);
           this.remoteAudioEl = a;
           return a;
+        },
+
+        bindAudioUnlock() {
+          this.ensureRemoteAudioEl();
+          if (this.unlockBound) return;
+          this.unlockBound = true;
+          const fn = () => this.resumeRemoteAudio(false);
+          ['pointerdown', 'touchend', 'click', 'keydown'].forEach(ev => document.addEventListener(ev, fn, true));
+        },
+
+        resumeRemoteAudio(manual) {
+          const a = this.remoteAudioEl;
+          const rv = document.getElementById('remoteCubeVideo');
+          const bv = document.getElementById('baRemoteVideo');
+          if (this.remoteCtx && this.remoteCtx.state === 'suspended') this.remoteCtx.resume().catch(() => {});
+          if (a && a.srcObject) {
+            a.muted = false;
+            const p = a.play();
+            if (p && p.then) p.then(() => document.getElementById('hearFriendBtn')?.classList.add('hidden')).catch(() => {
+              document.getElementById('hearFriendBtn')?.classList.remove('hidden');
+              if (manual) showToast('Your browser still blocks audio. Check the tab/site is not muted.');
+            });
+          }
+          if (rv && rv.srcObject) rv.play().catch(() => {});
+          if (bv && bv.srcObject) bv.play().catch(() => {});
         },
 
         showRemoteStream(stream) {
@@ -5037,20 +5147,71 @@
           if (rv) { rv.muted = true; rv.srcObject = stream; rv.play().catch(() => {}); }
           const a = this.ensureRemoteAudioEl();
           a.srcObject = stream;
-          const tryPlay = () => a.play().then(() => true).catch(() => false);
-          tryPlay().then((ok) => {
-            if (ok) return;
-            showToast('Tap anywhere to enable friend voice audio.');
-            const unlock = () => {
-              tryPlay();
-              if (rv) rv.play().catch(() => {});
-              const bv = document.getElementById('baRemoteVideo'); if (bv) bv.play().catch(() => {});
-              document.removeEventListener('pointerdown', unlock, true);
-            };
-            document.addEventListener('pointerdown', unlock, true);
+          a.muted = false;
+          this.resumeRemoteAudio(false);
+          this.startRemoteMeter();
+          const hookVideo = () => stream.getVideoTracks().forEach(t => {
+            t.onunmute = () => { if (rv) rv.play().catch(() => {}); const bv = document.getElementById('baRemoteVideo'); if (bv) bv.play().catch(() => {}); };
           });
-          // streams can gain tracks later (e.g. friend turns the camera on)
-          stream.onaddtrack = () => { if (rv) rv.srcObject = stream; a.srcObject = stream; };
+          hookVideo();
+          stream.onaddtrack = () => {
+            if (rv) { rv.srcObject = stream; rv.play().catch(() => {}); }
+            a.srcObject = stream;
+            hookVideo();
+            this.resumeRemoteAudio(false);
+            this.startRemoteMeter();
+          };
+          clearTimeout(this._blackT);
+          this._blackT = setTimeout(() => {
+            if (this.remoteStream !== stream || !rv || !stream.getVideoTracks().length) return;
+            if (rv.videoWidth && this.frameBrightness(rv) <= 3) {
+              this.broadcast({ type: 'needmedia' });
+              showToast('Friend camera looks black. Asking them to resend…');
+            }
+          }, 4000);
+        },
+
+        startRemoteMeter() {
+          try {
+            if (!this.remoteStream || !this.remoteStream.getAudioTracks().length) return;
+            if (this.remoteAnalyser && this._meterStream === this.remoteStream) return;
+            const Ctx = window.AudioContext || window.webkitAudioContext;
+            if (!this.remoteCtx) this.remoteCtx = new Ctx();
+            if (this.remoteCtx.state === 'suspended') this.remoteCtx.resume().catch(() => {});
+            const src = this.remoteCtx.createMediaStreamSource(this.remoteStream);
+            const an = this.remoteCtx.createAnalyser();
+            an.fftSize = 256;
+            src.connect(an);
+            this.remoteAnalyser = an;
+            this._meterStream = this.remoteStream;
+            const buf = new Uint8Array(an.frequencyBinCount);
+            cancelAnimationFrame(this.remoteMeterRaf);
+            const tick = () => {
+              if (this.remoteAnalyser !== an) return;
+              an.getByteFrequencyData(buf);
+              let sum = 0;
+              for (let i = 0; i < buf.length; i++) sum += buf[i];
+              const pct = Math.min(100, Math.round((sum / buf.length / 128) * 100));
+              const bar = document.getElementById('remoteVoiceBar');
+              if (bar) bar.style.width = `${pct}%`;
+              this.remoteMeterRaf = requestAnimationFrame(tick);
+            };
+            tick();
+          } catch (e) { /* meter is optional */ }
+        },
+
+        // If friend says mic/cam is on but nothing arrived, ask them to resend
+        startWatchdog() {
+          clearInterval(this.watchdog);
+          this.watchdog = setInterval(() => {
+            if (!this.roomCode || !this.conn || !this.conn.open) return;
+            const hasAudio = !!(this.remoteStream && this.remoteStream.getAudioTracks().some(t => t.readyState === 'live'));
+            const hasVideo = !!(this.remoteStream && this.remoteStream.getVideoTracks().some(t => t.readyState === 'live'));
+            if (((this.peerMicOn && !hasAudio) || (this.peerCamOn && !hasVideo)) && Date.now() - this.lastNeed > 5000) {
+              this.lastNeed = Date.now();
+              this.broadcast({ type: 'needmedia' });
+            }
+          }, 3000);
         },
 
         clearRemoteMedia() {
@@ -5058,10 +5219,21 @@
           const rv = document.getElementById('remoteCubeVideo');
           if (rv) rv.srcObject = null;
           if (this.remoteAudioEl) this.remoteAudioEl.srcObject = null;
+          this.remoteAnalyser = null;
+          this._meterStream = null;
+          cancelAnimationFrame(this.remoteMeterRaf);
+          const bar = document.getElementById('remoteVoiceBar');
+          if (bar) bar.style.width = '0%';
+          this.setVoiceLink('in', 'idle');
         },
 
         teardownNetwork() {
           clearTimeout(this.retryTimer);
+          clearInterval(this.watchdog);
+          this.peerMicOn = false;
+          this.peerCamOn = false;
+          const tag = document.getElementById('remoteVoiceTag');
+          if (tag) tag.textContent = 'mic: -';
           if (this.outCall) { try { this.outCall.close(); } catch (e) {} this.outCall = null; }
           if (this.inCall) { try { this.inCall.close(); } catch (e) {} this.inCall = null; }
           if (this.conn) { const c = this.conn; this.conn = null; try { c.close(); } catch (e) {} }
@@ -5108,6 +5280,13 @@
               document.getElementById('scrambleDisplay').textContent = AppState.scramble;
               ScrambleEngine.renderNet(AppState.scramble);
             }
+          } else if (data.type === 'media') {
+            this.peerMicOn = !!data.mic;
+            this.peerCamOn = !!data.cam;
+            const tag = document.getElementById('remoteVoiceTag');
+            if (tag) tag.textContent = `mic: ${this.peerMicOn ? 'ON' : 'OFF'}`;
+          } else if (data.type === 'needmedia') {
+            if (Date.now() - this.lastPublish > 2500) this.publishMedia(true);
           } else if (data.type === 'chat') {
             this.appendChat(data.name || 'Friend', data.text || '');
           } else if (data.type === 'scramble') {
@@ -5179,6 +5358,13 @@
             const prev = sel.value;
             sel.innerHTML = `<option value="">Default Camera</option>` + cams.map((c, i) => `<option value="${c.deviceId}">${c.label || `Camera ${i + 1}`}</option>`).join('');
             if (prev) sel.value = prev;
+            const mics = devices.filter(d => d.kind === 'audioinput' && d.deviceId !== 'default' && d.deviceId !== 'communications');
+            const msel = document.getElementById('micDeviceSelect');
+            if (msel) {
+              const mprev = msel.value;
+              msel.innerHTML = `<option value="">Default Microphone</option>` + mics.map((m, i) => `<option value="${m.deviceId}">${(m.label || `Microphone ${i + 1}`).replace(/[<>&"]/g, '')}</option>`).join('');
+              if (mprev) msel.value = mprev;
+            }
           } catch (e) {}
         },
 
@@ -5191,8 +5377,8 @@
           return '';
         },
 
-        async toggleMic() {
-          if (this.micEnabled) {
+        async toggleMic(deviceId = '') {
+          if (this.micEnabled && !deviceId) {
             this.micEnabled = false;
             if (this.mediaStream) {
               this.mediaStream.getAudioTracks().forEach(t => { t.stop(); this.mediaStream.removeTrack(t); });
@@ -5202,7 +5388,7 @@
             document.getElementById('voiceLevelBar').style.width = '0%';
             document.getElementById('modalVoiceBtn').textContent = 'Enable Voice Mic';
             document.getElementById('hudMicBtn').textContent = 'Mic: OFF';
-            this.publishMedia();
+            this.publishMedia(true);
             showToast('Voice mic muted.');
             return;
           }
@@ -5210,7 +5396,7 @@
           if (unsupported) { showToast(unsupported); return; }
           try {
             const audioStream = await navigator.mediaDevices.getUserMedia({
-              audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+              audio: Object.assign({ echoCancellation: true, noiseSuppression: true, autoGainControl: true }, deviceId ? { deviceId: { exact: deviceId } } : {})
             });
             if (!this.mediaStream) this.mediaStream = new MediaStream();
             this.mediaStream.getAudioTracks().forEach(t => { t.stop(); this.mediaStream.removeTrack(t); });
@@ -5243,13 +5429,69 @@
 
             document.getElementById('modalVoiceBtn').textContent = 'Mute Voice Mic';
             document.getElementById('hudMicBtn').textContent = 'Mic: ON';
-            this.publishMedia();
+            this.publishMedia(true);
+            this.refreshCameraList();
             showToast('Voice chat microphone active!');
           } catch (err) {
             showToast(err && err.name === 'NotAllowedError'
               ? 'Microphone permission denied. Allow it in your browser settings.'
               : 'Microphone unavailable.');
           }
+        },
+
+        isMobileDevice() {
+          const ua = navigator.userAgent || '';
+          return /Android|iPhone|iPad|iPod/i.test(ua) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(ua));
+        },
+
+        isIrCamera(label) {
+          return /\b(ir|infrared|depth|hello)\b/i.test(label || '');
+        },
+
+        frameBrightness(video) {
+          try {
+            const c = document.createElement('canvas');
+            c.width = 32; c.height = 24;
+            const x = c.getContext('2d', { willReadFrequently: true });
+            x.drawImage(video, 0, 0, 32, 24);
+            const d = x.getImageData(0, 0, 32, 24).data;
+            let sum = 0;
+            for (let i = 0; i < d.length; i += 4) sum += d[i] + d[i + 1] + d[i + 2];
+            return sum / (32 * 24 * 3);
+          } catch (e) { return 255; } // can't measure -> assume fine
+        },
+
+        // true as soon as the video shows a non-black frame
+        async framesAreLive(video, ms = 2600) {
+          const start = performance.now();
+          while (performance.now() - start < ms) {
+            await new Promise(r => setTimeout(r, 300));
+            if (video.videoWidth && video.readyState >= 2 && this.frameBrightness(video) > 5) return true;
+          }
+          return false;
+        },
+
+        async grabCamera(deviceId) {
+          const mobile = this.isMobileDevice();
+          const size = { width: { ideal: mobile ? 960 : 1280 }, height: { ideal: mobile ? 540 : 720 } };
+          let video;
+          if (deviceId) video = { deviceId: { exact: deviceId }, ...size };
+          else if (mobile) video = { facingMode: 'environment', ...size };
+          else video = { ...size };
+          try {
+            return await navigator.mediaDevices.getUserMedia({ video });
+          } catch (e) {
+            if (e && (e.name === 'NotAllowedError' || e.name === 'SecurityError')) throw e;
+            return await navigator.mediaDevices.getUserMedia({ video: true });
+          }
+        },
+
+        showLocalPreview(stream) {
+          const preview = new MediaStream(stream.getVideoTracks());
+          const lv = document.getElementById('localCubeVideo');
+          const mp = document.getElementById('modalCamPreview');
+          [lv, mp].forEach(v => { v.muted = true; v.playsInline = true; v.srcObject = preview; v.play().catch(() => {}); });
+          return lv;
         },
 
         async toggleCamera(deviceId = '') {
@@ -5262,48 +5504,74 @@
             document.getElementById('modalCamPreview').srcObject = null;
             document.getElementById('modalCamBtn').textContent = 'Enable Cube Camera';
             document.getElementById('hudCamBtn').textContent = 'Cam: OFF';
-            this.publishMedia();
+            this.publishMedia(true);
             showToast('Camera turned off.');
             return;
           }
           const unsupported = this.mediaSupportError();
           if (unsupported) { showToast(unsupported); return; }
+          if (this.camBusy) return;
+          this.camBusy = true;
           try {
             // Phones can't open two cameras at once: release the old one first
             if (this.mediaStream) {
               this.mediaStream.getVideoTracks().forEach(t => { t.stop(); this.mediaStream.removeTrack(t); });
             }
-            const size = { width: { ideal: 960 }, height: { ideal: 540 }, frameRate: { ideal: 24, max: 30 } };
-            let vidStream;
-            try {
-              vidStream = await navigator.mediaDevices.getUserMedia({
-                video: deviceId ? { deviceId: { exact: deviceId }, ...size } : { facingMode: 'environment', ...size }
-              });
-            } catch (e1) {
-              if (e1 && e1.name === 'NotAllowedError') throw e1;
-              vidStream = await navigator.mediaDevices.getUserMedia({ video: true });
+            let stream = await this.grabCamera(deviceId);
+            let track = stream.getVideoTracks()[0];
+            let lv = this.showLocalPreview(stream);
+            let live = this.isIrCamera(track.label) && !deviceId ? false : await this.framesAreLive(lv);
+
+            // Black picture (IR / wrong / busy camera): automatically try the other cameras
+            if (!live && !deviceId) {
+              const tried = new Set([track.getSettings().deviceId]);
+              let all = [];
+              try { all = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput'); } catch (e) {}
+              all.sort((x, y) => Number(this.isIrCamera(x.label)) - Number(this.isIrCamera(y.label)));
+              for (const d of all) {
+                if (!d.deviceId || tried.has(d.deviceId)) continue;
+                tried.add(d.deviceId);
+                showToast(`Camera looked black, trying ${d.label || 'another camera'}…`);
+                stream.getTracks().forEach(t => t.stop());
+                try { stream = await this.grabCamera(d.deviceId); } catch (e) { continue; }
+                track = stream.getVideoTracks()[0];
+                lv = this.showLocalPreview(stream);
+                if (await this.framesAreLive(lv)) { live = true; break; }
+              }
             }
+
             if (!this.mediaStream) this.mediaStream = new MediaStream();
-            vidStream.getVideoTracks().forEach(t => this.mediaStream.addTrack(t));
+            this.mediaStream.getVideoTracks().forEach(t => this.mediaStream.removeTrack(t));
+            stream.getVideoTracks().forEach(t => this.mediaStream.addTrack(t));
             this.camEnabled = true;
 
-            const preview = new MediaStream(vidStream.getVideoTracks());
-            const lv = document.getElementById('localCubeVideo');
-            const mp = document.getElementById('modalCamPreview');
-            lv.muted = true; mp.muted = true;
-            lv.srcObject = preview;
-            mp.srcObject = preview;
-            lv.play().catch(() => {});
-            mp.play().catch(() => {});
             document.getElementById('modalCamBtn').textContent = 'Turn Off Camera';
             document.getElementById('hudCamBtn').textContent = 'Cam: ON';
-            this.refreshCameraList();
-            this.publishMedia();
-            showToast('Live Cube Camera enabled!');
+            await this.refreshCameraList();
+            const sel = document.getElementById('cameraDeviceSelect');
+            const usedId = track.getSettings && track.getSettings().deviceId;
+            if (sel && usedId) sel.value = usedId;
+            this.publishMedia(true);
+            showToast(live
+              ? 'Live Cube Camera enabled!'
+              : 'Camera is on but the picture is black. Open the camera dropdown and pick another camera, or close other apps using it / open the privacy shutter.');
           } catch (err) {
             showToast(err && err.name === 'NotAllowedError'
               ? 'Camera permission denied. Allow it in your browser settings.'
-              : 'Camera unavailable or not found.');
+              : (err && err.name === 'NotReadableError'
+                ? 'Camera is being used by another app or tab. Close it and try again.'
+                : 'Camera unavailable or not found.'));
+          } finally {
+            this.camBusy = false;
+          }
+        },
+
+        async switchMic(deviceId) {
+          if (!deviceId) {
+            if (this.micEnabled) await this.toggleMic();
+            await this.toggleMic();
+          } else {
+            await this.toggleMic(deviceId);
           }
         },
 
