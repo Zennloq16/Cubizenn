@@ -5108,7 +5108,11 @@
             if (!pc) return false;
             const upd = () => {
               this.setVoiceLink(dir, pc.iceConnectionState);
-              if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') this.mediaRetry = 0;
+              if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') { this.mediaRetry = 0; this._warnedFail = false; }
+              if (pc.iceConnectionState === 'failed' && dir === 'out' && this.mediaRetry >= 5 && !this._warnedFail) {
+                this._warnedFail = true;
+                showToast("Your mic/camera can't reach your friend (network is blocking it). Click 'Set TURN' and add a TURN server, or switch network/hotspot.");
+              }
               if ((pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'disconnected') && dir === 'out' && this.mediaRetry < 5) {
                 this.mediaRetry++;
                 showToast('Voice link failed, retrying…');
@@ -5235,11 +5239,54 @@
             if (!this.roomCode || !this.conn || !this.conn.open) return;
             const hasAudio = !!(this.remoteStream && this.remoteStream.getAudioTracks().some(t => t.readyState === 'live'));
             const hasVideo = !!(this.remoteStream && this.remoteStream.getVideoTracks().some(t => t.readyState === 'live'));
-            if (((this.peerMicOn && !hasAudio) || (this.peerCamOn && !hasVideo)) && Date.now() - this.lastNeed > 5000) {
+            if (((this.peerMicOn && !hasAudio) || (this.peerCamOn && !hasVideo)) && Date.now() - this.lastNeed > 9000) {
               this.lastNeed = Date.now();
               this.broadcast({ type: 'needmedia' });
             }
+            this.checkRemoteVideoBlack(hasVideo);
+            this.pollOutStats();
           }, 3000);
+        },
+
+        // Remote picture stuck black/frozen: re-attach, force play, and ask the friend to resend
+        checkRemoteVideoBlack(hasVideo) {
+          const cands = [document.getElementById('baRemoteVideo'), document.getElementById('remoteCubeVideo')]
+            .filter(v => v && v.srcObject && v.offsetParent !== null);
+          if (!this.peerCamOn || !hasVideo || !cands.length) { this._blackCount = 0; return; }
+          const v = cands[0];
+          const track = this.remoteStream && this.remoteStream.getVideoTracks()[0];
+          if (v.paused) v.play().catch(() => {});
+          const black = !v.videoWidth || (track && track.muted) || this.frameBrightness(v) <= 3;
+          this._blackCount = black ? (this._blackCount || 0) + 1 : 0;
+          if (this._blackCount >= 3) {
+            this._blackCount = 0;
+            [document.getElementById('remoteCubeVideo'), document.getElementById('baRemoteVideo')].forEach(el => {
+              if (el && this.remoteStream) { el.muted = true; el.srcObject = null; el.srcObject = this.remoteStream; el.play().catch(() => {}); }
+            });
+            if (Date.now() - this.lastNeed > 9000) {
+              this.lastNeed = Date.now();
+              this.broadcast({ type: 'needmedia' });
+            }
+          }
+        },
+
+        // Shows how much of YOUR audio/video actually left your PC (proves whether the link works)
+        async pollOutStats() {
+          try {
+            const pc = this.outCall && this.outCall.peerConnection;
+            const el = document.getElementById('voiceLinkStatus');
+            if (!pc || !el) return;
+            const rep = await pc.getStats();
+            let a = 0, v = 0;
+            rep.forEach(r => {
+              if (r.type === 'outbound-rtp' && !r.isRemote) {
+                if (r.kind === 'audio') a += r.bytesSent || 0;
+                if (r.kind === 'video') v += r.bytesSent || 0;
+              }
+            });
+            this.outBytes = { audio: a, video: v };
+            el.textContent = `Voice link — sending: ${this.linkState.out} (audio ${Math.round(a / 1024)} KB, video ${Math.round(v / 1024)} KB) · receiving: ${this.linkState.in}`;
+          } catch (e) {}
         },
 
         clearRemoteMedia() {
@@ -5314,7 +5361,14 @@
             const tag = document.getElementById('remoteVoiceTag');
             if (tag) tag.textContent = `mic: ${this.peerMicOn ? 'ON' : 'OFF'}`;
           } else if (data.type === 'needmedia') {
-            if (Date.now() - this.lastPublish > 2500) this.publishMedia(true);
+            const age = Date.now() - this.lastPublish;
+            const opc = this.outCall && this.outCall.peerConnection;
+            const ost = opc ? opc.iceConnectionState : 'none';
+            if (age < 2500) return;
+            // Slow relay negotiations were being reset every few seconds and never finished: let them complete.
+            if (opc && (ost === 'new' || ost === 'checking') && age < 20000) return;
+            if (opc && (ost === 'connected' || ost === 'completed') && age < 15000) return;
+            this.publishMedia(true);
           } else if (data.type === 'chat') {
             this.appendChat(data.name || 'Friend', data.text || '');
           } else if (data.type === 'scramble') {
