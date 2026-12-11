@@ -10,6 +10,7 @@
     <title>CubiZenn Trainer — Speedcubing Timer, Smart Cube &amp; Theme Studio</title>
     <!-- Tailwind CSS -->
     <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
     <!-- Google Fonts: Inter + JetBrains Mono + Orbitron + Space Grotesk -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -215,9 +216,10 @@
       .ba-stat span { font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 800; }
 
       .ba-banner { text-align: center; font-weight: 700; font-size: 17px; padding: 12px 14px; margin-bottom: 12px; }
-      .ba-scr-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 800; letter-spacing: .14em; color: var(--accent-color); margin-bottom: 8px; }
+      .ba-scr-head { display: flex; align-items: center; justify-content: space-between; font-size: 11px; font-weight: 800; letter-spacing: .14em; color: var(--accent-color); margin-bottom: 8px; }
       .ba-scr-head i { font-style: normal; font-family: 'JetBrains Mono', monospace; color: var(--text-secondary); background: rgba(0,0,0,.3); padding: 1px 7px; border-radius: 6px; }
       .ba-scramble { background: rgba(0,0,0,.32); border-radius: 10px; padding: 12px; text-align: center; font-family: 'JetBrains Mono', monospace; font-weight: 700; font-size: clamp(14px, 1.7vw, 21px); letter-spacing: .04em; line-height: 1.6; word-spacing: .35em; }
+
       .ba-tbl { width: 100%; font-size: 12px; border-collapse: separate; border-spacing: 0 4px; }
       .ba-tbl th { font-size: 9px; letter-spacing: .1em; color: var(--text-secondary); font-weight: 700; padding: 2px 4px; text-align: center; }
       .ba-tbl th.me { color: #60a5fa; } .ba-tbl th.opp { color: #f87171; }
@@ -265,7 +267,7 @@
       .ba-chat input { flex: 1; min-width: 0; padding: 7px 10px; border-radius: 8px; font-size: 12px; outline: none; background: var(--bg-secondary); border: 1px solid var(--border-color); color: var(--text-primary); }
       .ba-unread { position: absolute; top: 4px; right: 4px; width: 9px; height: 9px; border-radius: 99px; background: #ef4444; display: none; }
 
-     @media (max-width: 1023px) {
+      @media (max-width: 1023px) {
         .ba-main { grid-template-columns: 1fr 1fr; }
         .ba-main > .ba-center { grid-column: 1 / -1; order: -1; }
         .ba-stage, .ba-chips { grid-template-columns: 1fr 1fr; }
@@ -277,15 +279,9 @@
         .ba-top .ba-right { grid-column: 1 / -1; justify-content: flex-end; flex-wrap: wrap; }
         .ba-main { grid-template-columns: 1fr; }
         .ba-stage, .ba-chips { grid-template-columns: 1fr; }
+        .ba-cam { max-height: 32vh; }
       }
 
-      /* camera framing: same on laptop and mobile */
-      .ba-cam { aspect-ratio: 4 / 3; max-height: 100vh; }
-      .ba-cam video,
-      #localCubeVideo, #remoteCubeVideo, #modalCamPreview {
-        object-fit: contain;
-        background: #000;
-      }
       /* Touch pads: stop the browser from scrolling/zooming so multi-touch pads never get cancelled */
       #virtualLeftPad, #virtualRightPad { touch-action: none; -webkit-user-select: none; user-select: none; }
       body[data-input-mode="dualpad"] #timerTouchStage {
@@ -298,7 +294,7 @@
       }
       body[data-input-mode="dualpad"] #timerTouchStage::before { content: "LEFT HAND"; left: 16px; }
       body[data-input-mode="dualpad"] #timerTouchStage::after { content: "RIGHT HAND"; right: 16px; }
-       pad-down { border-style: solid !important; }
+      .pad-down { border-style: solid !important; }
     </style>
   </head>
   <body class="min-h-screen flex flex-col">
@@ -711,7 +707,7 @@
                 <span class="font-bold">Friend / Opponent Feed</span>
                 <span id="hudPeerStatus" class="font-mono text-amber-400">Not connected</span>
               </div>
-              <video id="remoteCubeVideo" autoplay playsinline class="w-full h-40 object-cover rounded-lg bg-black/70"></video>
+              <video id="remoteCubeVideo" autoplay muted playsinline class="w-full h-40 object-cover rounded-lg bg-black/70"></video>
             </div>
           </div>
         </div>
@@ -910,7 +906,7 @@
           </div>
 
           <div class="ba-cam opp">
-            <video id="baRemoteVideo" autoplay playsinline></video>
+            <video id="baRemoteVideo" autoplay muted playsinline></video>
             <div class="ba-cam-empty" id="baRemoteEmpty"><span id="baRemoteEmptyTxt">Waiting for opponent camera…</span></div>
             <div class="ba-cam-badge">
               <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg></span>
@@ -4842,37 +4838,244 @@
           this.connectToRoomChannel(raw, 'Joined');
         },
 
+        // ---------- WebRTC transport (PeerJS) ----------
+        peer: null,
+        conn: null,
+        isHost: false,
+        outCall: null,
+        inCall: null,
+        remoteStream: null,
+        remoteAudioEl: null,
+        retryTimer: null,
+        retryCount: 0,
+
+        iceConfig() {
+          return {
+            iceServers: [
+              { urls: 'stun:stun.l.google.com:19302' },
+              { urls: 'stun:stun1.l.google.com:19302' },
+              { urls: 'stun:global.stun.twilio.com:3478' },
+              // Public relay so mobile data / strict NAT can still connect.
+              // For production reliability replace with your own TURN credentials.
+              { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
+              { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
+              { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' }
+            ],
+            sdpSemantics: 'unified-plan'
+          };
+        },
+
+        hostId(code) { return 'cubizenn-' + String(code).toLowerCase().replace(/[^a-z0-9]/g, '') + '-host'; },
+
+        setPeerStatus(text, color) {
+          const el = document.getElementById('hudPeerStatus');
+          if (el) { el.textContent = text; if (color) el.style.color = color; }
+        },
+
         connectToRoomChannel(code, actionLabel) {
+          this.teardownNetwork();
           this.roomCode = code;
           this.myWins = 0;
           this.peerWins = 0;
           this.myLastTime = null;
           this.peerLastTime = null;
+          this.isHost = actionLabel === 'Created';
+          this.retryCount = 0;
 
-          if (this.channel) {
-            try { this.channel.close(); } catch (e) {}
-          }
-          if ('BroadcastChannel' in window) {
-            this.channel = new BroadcastChannel(`cubizenn_room_${code}`);
-            this.channel.onmessage = (ev) => this.handleRoomMessage(ev.data);
-          }
-
-          document.getElementById('liveRoomDot').style.backgroundColor = '#22c55e';
-          document.getElementById('roomConnectionBadge').textContent = `Status: ${actionLabel} Room ${code}`;
+          document.getElementById('liveRoomDot').style.backgroundColor = '#facc15';
+          document.getElementById('roomConnectionBadge').textContent = `Status: ${actionLabel} Room ${code} (connecting…)`;
           document.getElementById('hudRoomCodeText').textContent = `Room: ${code}`;
           document.getElementById('liveRoomHudBar').classList.remove('hidden');
           document.getElementById('liveRoomHudBar').classList.add('flex');
+          this.setPeerStatus('Waiting for friend…', '#fbbf24');
           this.updateScores();
           this.appendChat('System', `${actionLabel} room ${code}. Share the code with your friend to race 1v1!`);
-          this.broadcast({ type: 'hello', name: this.getPlayerName(), scramble: AppState.scramble });
+
+          if (typeof Peer === 'undefined') {
+            showToast('Could not load the connection library. Check your internet and reload.');
+            return;
+          }
+          if (!window.isSecureContext) {
+            showToast('Voice/camera need HTTPS. Open the site over https://');
+          }
+          this.startPeer(code);
           showToast(`1v1 Room ${code} ready!`);
         },
 
-        leaveRoom() {
-          if (this.channel) {
-            try { this.channel.close(); } catch (e) {}
-            this.channel = null;
+        startPeer(code) {
+          const opts = { config: this.iceConfig(), debug: 1 };
+          const peer = this.isHost ? new Peer(this.hostId(code), opts) : new Peer(opts);
+          this.peer = peer;
+
+          peer.on('open', () => {
+            if (this.peer !== peer) return;
+            if (this.isHost) {
+              document.getElementById('roomConnectionBadge').textContent = `Status: Room ${code} open – waiting for friend`;
+            } else {
+              this.dialHost();
+            }
+          });
+
+          // Host: accept the single opponent
+          peer.on('connection', (c) => {
+            if (this.peer !== peer) return;
+            if (this.conn && this.conn.open) {
+              c.on('open', () => { try { c.send({ type: 'full' }); } catch (e) {} setTimeout(() => c.close(), 300); });
+              return;
+            }
+            this.attachConn(c);
+          });
+
+          // Both: incoming media (remote mic / camera)
+          peer.on('call', (call) => {
+            if (this.peer !== peer) return;
+            call.answer(); // receive-only; we publish our own media with a separate outgoing call
+            this.attachIncomingCall(call);
+          });
+
+          peer.on('disconnected', () => {
+            if (this.peer !== peer) return;
+            try { peer.reconnect(); } catch (e) {}
+          });
+
+          peer.on('error', (err) => {
+            if (this.peer !== peer) return;
+            const t = err && err.type;
+            if (t === 'unavailable-id') {
+              showToast('That room code is already in use. Creating a new one…');
+              this.leaveRoomSilently();
+              setTimeout(() => this.createRoom(), 200);
+            } else if (t === 'peer-unavailable') {
+              this.scheduleRedial();
+            } else if (t === 'network' || t === 'server-error' || t === 'socket-error' || t === 'socket-closed') {
+              showToast('Connection server unreachable. Check your internet.');
+            } else {
+              console.warn('Peer error', err);
+            }
+          });
+        },
+
+        dialHost() {
+          if (!this.peer || this.isHost || !this.roomCode) return;
+          const c = this.peer.connect(this.hostId(this.roomCode), { reliable: true });
+          this.attachConn(c);
+        },
+
+        scheduleRedial() {
+          if (this.isHost || !this.roomCode) return;
+          clearTimeout(this.retryTimer);
+          if (this.retryCount >= 8) {
+            this.setPeerStatus('Room not found', '#f87171');
+            showToast('Room not found. Make sure your friend created it first and the code matches.');
+            return;
           }
+          this.retryCount++;
+          this.setPeerStatus('Looking for room…', '#fbbf24');
+          this.retryTimer = setTimeout(() => {
+            if (this.peer && !this.peer.destroyed && !(this.conn && this.conn.open)) this.dialHost();
+          }, 2500);
+        },
+
+        attachConn(c) {
+          this.conn = c;
+          c.on('open', () => {
+            if (this.conn !== c) return;
+            clearTimeout(this.retryTimer);
+            document.getElementById('liveRoomDot').style.backgroundColor = '#22c55e';
+            document.getElementById('roomConnectionBadge').textContent = `Status: Connected in Room ${this.roomCode}`;
+            this.setPeerStatus('Friend connected', '#4ade80');
+            this.broadcast({ type: 'hello', name: this.getPlayerName(), scramble: AppState.scramble, host: this.isHost });
+            this.publishMedia();
+          });
+          c.on('data', (data) => this.handleRoomMessage(data));
+          c.on('close', () => {
+            if (this.conn !== c) return;
+            this.conn = null;
+            this.clearRemoteMedia();
+            document.getElementById('liveRoomDot').style.backgroundColor = '#facc15';
+            this.setPeerStatus('Friend disconnected', '#fbbf24');
+            this.appendChat('System', 'Friend disconnected.');
+            if (!this.isHost) this.scheduleRedial();
+          });
+          c.on('error', () => {});
+        },
+
+        // ---------- media over WebRTC ----------
+        publishMedia() {
+          if (!this.peer || !this.conn || !this.conn.open) return;
+          if (this.outCall) { try { this.outCall.close(); } catch (e) {} this.outCall = null; }
+          const tracks = this.mediaStream ? this.mediaStream.getTracks().filter(t => t.readyState === 'live') : [];
+          if (!tracks.length) return;
+          const out = new MediaStream(tracks);
+          try {
+            this.outCall = this.peer.call(this.conn.peer, out, { metadata: { name: this.getPlayerName() } });
+          } catch (e) { console.warn('call failed', e); }
+        },
+
+        attachIncomingCall(call) {
+          if (this.inCall && this.inCall !== call) { try { this.inCall.close(); } catch (e) {} }
+          this.inCall = call;
+          call.on('stream', (stream) => this.showRemoteStream(stream));
+          call.on('close', () => { if (this.inCall === call) { this.inCall = null; this.clearRemoteMedia(); } });
+          call.on('error', () => {});
+        },
+
+        ensureRemoteAudioEl() {
+          if (this.remoteAudioEl) return this.remoteAudioEl;
+          const a = document.createElement('audio');
+          a.autoplay = true;
+          a.setAttribute('playsinline', '');
+          a.style.display = 'none';
+          document.body.appendChild(a);
+          this.remoteAudioEl = a;
+          return a;
+        },
+
+        showRemoteStream(stream) {
+          this.remoteStream = stream;
+          const rv = document.getElementById('remoteCubeVideo');
+          if (rv) { rv.muted = true; rv.srcObject = stream; rv.play().catch(() => {}); }
+          const a = this.ensureRemoteAudioEl();
+          a.srcObject = stream;
+          const tryPlay = () => a.play().then(() => true).catch(() => false);
+          tryPlay().then((ok) => {
+            if (ok) return;
+            showToast('Tap anywhere to enable friend voice audio.');
+            const unlock = () => {
+              tryPlay();
+              if (rv) rv.play().catch(() => {});
+              const bv = document.getElementById('baRemoteVideo'); if (bv) bv.play().catch(() => {});
+              document.removeEventListener('pointerdown', unlock, true);
+            };
+            document.addEventListener('pointerdown', unlock, true);
+          });
+          // streams can gain tracks later (e.g. friend turns the camera on)
+          stream.onaddtrack = () => { if (rv) rv.srcObject = stream; a.srcObject = stream; };
+        },
+
+        clearRemoteMedia() {
+          this.remoteStream = null;
+          const rv = document.getElementById('remoteCubeVideo');
+          if (rv) rv.srcObject = null;
+          if (this.remoteAudioEl) this.remoteAudioEl.srcObject = null;
+        },
+
+        teardownNetwork() {
+          clearTimeout(this.retryTimer);
+          if (this.outCall) { try { this.outCall.close(); } catch (e) {} this.outCall = null; }
+          if (this.inCall) { try { this.inCall.close(); } catch (e) {} this.inCall = null; }
+          if (this.conn) { const c = this.conn; this.conn = null; try { c.close(); } catch (e) {} }
+          if (this.peer) { const p = this.peer; this.peer = null; try { p.destroy(); } catch (e) {} }
+          this.clearRemoteMedia();
+        },
+
+        leaveRoomSilently() {
+          this.teardownNetwork();
+          this.roomCode = '';
+        },
+
+        leaveRoom() {
+          this.teardownNetwork();
           this.roomCode = '';
           document.getElementById('liveRoomDot').style.backgroundColor = '#f87171';
           document.getElementById('roomConnectionBadge').textContent = 'Status: Offline';
@@ -4886,16 +5089,25 @@
         },
 
         broadcast(msg) {
-          if (this.channel) {
-            try { this.channel.postMessage(msg); } catch (e) {}
+          if (this.conn && this.conn.open) {
+            try { this.conn.send(msg); } catch (e) {}
           }
         },
 
         handleRoomMessage(data) {
           if (!data || !data.type) return;
-          if (data.type === 'hello') {
+          if (data.type === 'full') {
+            showToast('This room already has 2 players.');
+            this.leaveRoom();
+            return;
+          } else if (data.type === 'hello') {
             this.appendChat('System', `${data.name || 'Friend'} joined the room.`);
             document.getElementById('hudPeerStatus').textContent = `${data.name || 'Friend'} online`;
+            if (data.host && !this.isHost && data.scramble) {
+              AppState.scramble = data.scramble;
+              document.getElementById('scrambleDisplay').textContent = AppState.scramble;
+              ScrambleEngine.renderNet(AppState.scramble);
+            }
           } else if (data.type === 'chat') {
             this.appendChat(data.name || 'Friend', data.text || '');
           } else if (data.type === 'scramble') {
@@ -4970,51 +5182,73 @@
           } catch (e) {}
         },
 
+        mediaSupportError() {
+          if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            return window.isSecureContext
+              ? 'This browser does not support camera/mic.'
+              : 'Camera/mic need HTTPS. Open the site with https:// (not http:// or a file).';
+          }
+          return '';
+        },
+
         async toggleMic() {
           if (this.micEnabled) {
             this.micEnabled = false;
             if (this.mediaStream) {
-              this.mediaStream.getAudioTracks().forEach(t => t.stop());
+              this.mediaStream.getAudioTracks().forEach(t => { t.stop(); this.mediaStream.removeTrack(t); });
             }
             cancelAnimationFrame(this.levelRaf);
+            if (this.audioCtx) { try { this.audioCtx.close(); } catch (e) {} this.audioCtx = null; }
             document.getElementById('voiceLevelBar').style.width = '0%';
             document.getElementById('modalVoiceBtn').textContent = 'Enable Voice Mic';
             document.getElementById('hudMicBtn').textContent = 'Mic: OFF';
+            this.publishMedia();
             showToast('Voice mic muted.');
             return;
           }
+          const unsupported = this.mediaSupportError();
+          if (unsupported) { showToast(unsupported); return; }
           try {
-            const audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            const audioStream = await navigator.mediaDevices.getUserMedia({
+              audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+            });
             if (!this.mediaStream) this.mediaStream = new MediaStream();
-            this.mediaStream.getAudioTracks().forEach(t => this.mediaStream.removeTrack(t));
+            this.mediaStream.getAudioTracks().forEach(t => { t.stop(); this.mediaStream.removeTrack(t); });
             audioStream.getAudioTracks().forEach(t => this.mediaStream.addTrack(t));
             this.micEnabled = true;
 
-            const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-            this.audioCtx = new AudioContextClass();
-            const src = this.audioCtx.createMediaStreamSource(audioStream);
-            const analyser = this.audioCtx.createAnalyser();
-            analyser.fftSize = 256;
-            src.connect(analyser);
-            const buf = new Uint8Array(analyser.frequencyBinCount);
+            try {
+              if (this.audioCtx) { try { this.audioCtx.close(); } catch (e) {} }
+              const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+              this.audioCtx = new AudioContextClass();
+              if (this.audioCtx.state === 'suspended') this.audioCtx.resume().catch(() => {});
+              const src = this.audioCtx.createMediaStreamSource(audioStream);
+              const analyser = this.audioCtx.createAnalyser();
+              analyser.fftSize = 256;
+              src.connect(analyser);
+              const buf = new Uint8Array(analyser.frequencyBinCount);
 
-            const updateMeter = () => {
-              if (!this.micEnabled) return;
-              analyser.getByteFrequencyData(buf);
-              let sum = 0;
-              for (let i = 0; i < buf.length; i++) sum += buf[i];
-              const pct = Math.min(100, Math.round((sum / buf.length / 128) * 100));
-              const bar = document.getElementById('voiceLevelBar');
-              if (bar) bar.style.width = `${pct}%`;
-              this.levelRaf = requestAnimationFrame(updateMeter);
-            };
-            updateMeter();
+              const updateMeter = () => {
+                if (!this.micEnabled) return;
+                analyser.getByteFrequencyData(buf);
+                let sum = 0;
+                for (let i = 0; i < buf.length; i++) sum += buf[i];
+                const pct = Math.min(100, Math.round((sum / buf.length / 128) * 100));
+                const bar = document.getElementById('voiceLevelBar');
+                if (bar) bar.style.width = `${pct}%`;
+                this.levelRaf = requestAnimationFrame(updateMeter);
+              };
+              updateMeter();
+            } catch (e) { /* level meter is optional */ }
 
             document.getElementById('modalVoiceBtn').textContent = 'Mute Voice Mic';
             document.getElementById('hudMicBtn').textContent = 'Mic: ON';
+            this.publishMedia();
             showToast('Voice chat microphone active!');
           } catch (err) {
-            showToast('Microphone access denied or unavailable.');
+            showToast(err && err.name === 'NotAllowedError'
+              ? 'Microphone permission denied. Allow it in your browser settings.'
+              : 'Microphone unavailable.');
           }
         },
 
@@ -5022,33 +5256,54 @@
           if (this.camEnabled && !deviceId) {
             this.camEnabled = false;
             if (this.mediaStream) {
-              this.mediaStream.getVideoTracks().forEach(t => t.stop());
+              this.mediaStream.getVideoTracks().forEach(t => { t.stop(); this.mediaStream.removeTrack(t); });
             }
             document.getElementById('localCubeVideo').srcObject = null;
             document.getElementById('modalCamPreview').srcObject = null;
             document.getElementById('modalCamBtn').textContent = 'Enable Cube Camera';
             document.getElementById('hudCamBtn').textContent = 'Cam: OFF';
+            this.publishMedia();
             showToast('Camera turned off.');
             return;
           }
+          const unsupported = this.mediaSupportError();
+          if (unsupported) { showToast(unsupported); return; }
           try {
-            const videoConstraint = deviceId
-              ? { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 960 } }
-              : { facingMode: { ideal: 'user' }, width: { ideal: 1280 }, height: { ideal: 960 } };
-            const vidStream = await navigator.mediaDevices.getUserMedia({ video: videoConstraint });
+            // Phones can't open two cameras at once: release the old one first
+            if (this.mediaStream) {
+              this.mediaStream.getVideoTracks().forEach(t => { t.stop(); this.mediaStream.removeTrack(t); });
+            }
+            const size = { width: { ideal: 960 }, height: { ideal: 540 }, frameRate: { ideal: 24, max: 30 } };
+            let vidStream;
+            try {
+              vidStream = await navigator.mediaDevices.getUserMedia({
+                video: deviceId ? { deviceId: { exact: deviceId }, ...size } : { facingMode: 'environment', ...size }
+              });
+            } catch (e1) {
+              if (e1 && e1.name === 'NotAllowedError') throw e1;
+              vidStream = await navigator.mediaDevices.getUserMedia({ video: true });
+            }
             if (!this.mediaStream) this.mediaStream = new MediaStream();
-            this.mediaStream.getVideoTracks().forEach(t => this.mediaStream.removeTrack(t));
             vidStream.getVideoTracks().forEach(t => this.mediaStream.addTrack(t));
             this.camEnabled = true;
 
-            document.getElementById('localCubeVideo').srcObject = vidStream;
-            document.getElementById('modalCamPreview').srcObject = vidStream;
+            const preview = new MediaStream(vidStream.getVideoTracks());
+            const lv = document.getElementById('localCubeVideo');
+            const mp = document.getElementById('modalCamPreview');
+            lv.muted = true; mp.muted = true;
+            lv.srcObject = preview;
+            mp.srcObject = preview;
+            lv.play().catch(() => {});
+            mp.play().catch(() => {});
             document.getElementById('modalCamBtn').textContent = 'Turn Off Camera';
             document.getElementById('hudCamBtn').textContent = 'Cam: ON';
             this.refreshCameraList();
+            this.publishMedia();
             showToast('Live Cube Camera enabled!');
           } catch (err) {
-            showToast('Camera access denied or no webcam found.');
+            showToast(err && err.name === 'NotAllowedError'
+              ? 'Camera permission denied. Allow it in your browser settings.'
+              : 'Camera unavailable or not found.');
           }
         },
 
@@ -5093,7 +5348,13 @@
           const box = document.getElementById('roomChatMessages');
           if (!box) return;
           const line = document.createElement('div');
-          line.innerHTML = `<span class="font-bold theme-accent-text">${sender}:</span> <span>${text}</span>`;
+          const nameEl = document.createElement('span');
+          nameEl.className = 'font-bold theme-accent-text';
+          nameEl.textContent = `${sender}:`;
+          const textEl = document.createElement('span');
+          textEl.textContent = ` ${text}`;
+          line.appendChild(nameEl);
+          line.appendChild(textEl);
           box.appendChild(line);
           box.scrollTop = box.scrollHeight;
         },
@@ -5321,7 +5582,7 @@
           const dot = this.$('baDot');
           if (dot) dot.classList.toggle('off', !online);
           const pill = this.$('baConnPill');
-          if (pill) { pill.textContent = online ? (PeerNet.isOpen() ? 'Connected · P2P' : 'Connected · local') : (PeerNet.state === 'waiting' ? 'Waiting for opponent…' : PeerNet.statusText()); pill.classList.toggle('off', !online); }
+          if (pill) { pill.textContent = online ? 'Connected' : 'Waiting…'; pill.classList.toggle('off', !online); }
 
           const meSolving = t.status === 'RUNNING';
           const oppSolving = online && this.peerState.status === 'RUNNING';
@@ -5331,7 +5592,7 @@
           else if (t.status === 'INSPECTION') { banner = `${myName} is inspecting`; status = 'INSPECTION'; }
           else if (meBusy) { banner = `${myName} is getting ready`; status = 'READY'; }
           else if (oppSolving) { banner = `${oppName} is solving`; status = 'OPP SOLVING'; }
-          else if (!online) { banner = LiveRoomEngine.roomCode ? `Waiting for opponent — share code ${LiveRoomEngine.roomCode}` : 'Waiting for opponent to join…'; status = 'WAITING'; }
+          else if (!online) { banner = 'Waiting for opponent to join…'; status = 'WAITING'; }
           else { banner = 'Ready — hold SPACE to start'; status = 'READY'; }
           set('baBanner', banner);
           set('baStatus', status);
@@ -5405,13 +5666,12 @@
           // cameras (mirror the engine's streams)
           const src = document.getElementById('localCubeVideo');
           const lv = this.$('baLocalVideo');
-          if (src && lv && lv.srcObject !== src.srcObject) lv.srcObject = src.srcObject;
+          if (src && lv && lv.srcObject !== src.srcObject) { lv.muted = true; lv.srcObject = src.srcObject; if (src.srcObject) lv.play().catch(() => {}); }
           this.$('baLocalEmpty')?.classList.toggle('hide', !!(src && src.srcObject));
           const rsrc = document.getElementById('remoteCubeVideo');
           const rv = this.$('baRemoteVideo');
-          if (rsrc && rv && rv.srcObject !== rsrc.srcObject) rv.srcObject = rsrc.srcObject;
+          if (rsrc && rv && rv.srcObject !== rsrc.srcObject) { rv.muted = true; rv.srcObject = rsrc.srcObject; if (rsrc.srcObject) rv.play().catch(() => {}); }
           this.$('baRemoteEmpty')?.classList.toggle('hide', !!(rsrc && rsrc.srcObject));
-          set('baRemoteEmptyTxt', PeerNet.remoteCamText());
 
           this.$('baMicBtn')?.classList.toggle('on', !!L.micEnabled);
           this.$('baCamBtn')?.classList.toggle('on', !!L.camEnabled);
@@ -5490,393 +5750,6 @@
         };
 
         BattleArena.init();
-      })();
-
-      // =========================================================================
-      // 11. PEER-TO-PEER NETWORK LAYER (WebRTC via PeerJS) — works across devices & browsers
-      //     Data channel: timer state, solves, scramble, chat.  Media calls: cube cam + voice.
-      //     Falls back to same-browser BroadcastChannel if PeerJS can't load / no internet.
-      // =========================================================================
-      const PeerNet = {
-        // Add your own TURN server here for users behind strict NATs, e.g.
-        // { urls: 'turn:turn.example.com:3478', username: 'user', credential: 'pass' }
-        TURN_SERVERS: [],
-        // Signaling server: null = free PeerJS cloud. 'same-origin' = the bundled cubizenn-server
-        // (set automatically when the page is served by it), or { host, port, path, secure, key }.
-        SERVER: null,
-        LIB_URLS: [
-          'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js',
-          'https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js'
-        ],
-        peer: null, conn: null, role: null, code: '', remoteId: '',
-        outCall: null, inCall: null, mediaTimer: null, guestTimer: null, reconnects: 0,
-        state: 'off', // off | loading | signaling | waiting | connecting | connected | local | error
-        seen: new Set(),
-
-        iceConfig() {
-          return {
-            iceServers: [
-              { urls: 'stun:stun.l.google.com:19302' },
-              { urls: 'stun:stun1.l.google.com:19302' },
-              { urls: 'stun:global.stun.twilio.com:3478' },
-              ...this.TURN_SERVERS
-            ]
-          };
-        },
-
-        peerIdFor(code) {
-          return 'cubizenn-' + String(code).toLowerCase().replace(/[^a-z0-9-]/g, '');
-        },
-
-        isOpen() { return !!(this.conn && this.conn.open); },
-
-        statusText() {
-          return ({
-            off: 'Offline', loading: 'Loading network…', signaling: 'Connecting to network…',
-            waiting: 'Waiting for opponent (share your code)', connecting: 'Connecting to opponent…',
-            connected: 'Connected · P2P', local: 'Local tabs only (no internet / PeerJS)', error: 'Network error'
-          })[this.state] || this.state;
-        },
-
-        setState(st) {
-          this.state = st;
-          const badge = document.getElementById('roomConnectionBadge');
-          if (badge && LiveRoomEngine.roomCode) {
-            badge.textContent = `Room ${LiveRoomEngine.roomCode} · ${this.statusText()}`;
-          }
-          const hud = document.getElementById('hudPeerStatus');
-          if (hud && st !== 'connected') hud.textContent = this.statusText();
-        },
-
-        remoteCamText() {
-          if (this.state === 'connected') return 'Opponent camera is off';
-          return 'Waiting for opponent camera…';
-        },
-
-        loadLib() {
-          if (window.Peer) return Promise.resolve(true);
-          if (this._libPromise) return this._libPromise;
-          this._libPromise = new Promise((resolve) => {
-            const tryNext = (i) => {
-              if (window.Peer) return resolve(true);
-              if (i >= this.LIB_URLS.length) return resolve(false);
-              const sc = document.createElement('script');
-              sc.src = this.LIB_URLS[i];
-              sc.onload = () => resolve(!!window.Peer);
-              sc.onerror = () => { sc.remove(); tryNext(i + 1); };
-              document.head.appendChild(sc);
-            };
-            tryNext(0);
-          });
-          // allow a retry next time if loading failed
-          this._libPromise.then(ok => { if (!ok) this._libPromise = null; });
-          return this._libPromise;
-        },
-
-        async start(code, label) {
-          this.stop(true);
-          this.code = code;
-          this.role = label === 'Created' ? 'host' : 'guest';
-          this.reconnects = 0;
-          this.setState('loading');
-          const ok = await this.loadLib();
-          if (this.code !== code || !LiveRoomEngine.roomCode) return; // user left meanwhile
-          if (!ok) {
-            this.setState('local');
-            showToast('Could not load the network library — using same-browser mode.');
-            return;
-          }
-          this.setState('signaling');
-          await this.loadServerIce();
-          if (this.code !== code || !LiveRoomEngine.roomCode) return;
-          if (this.role === 'host') this.startHost(code);
-          else this.startGuest(code);
-        },
-
-        serverOptions() {
-          const cfg = window.CUBIZENN_PEER_SERVER || this.SERVER;
-          const o = { config: this.iceConfig(), debug: 0 };
-          if (cfg === 'same-origin') {
-            o.host = location.hostname;
-            o.port = Number(location.port) || (location.protocol === 'https:' ? 443 : 80);
-            o.secure = location.protocol === 'https:';
-            o.path = '/peerjs';
-          } else if (cfg && typeof cfg === 'object') {
-            Object.assign(o, cfg, { config: this.iceConfig() });
-          }
-          return o;
-        },
-
-        async loadServerIce() {
-          // The bundled server can hand out TURN credentials from its environment (see README)
-          if ((window.CUBIZENN_PEER_SERVER || this.SERVER) !== 'same-origin') return;
-          try {
-            const r = await fetch('/ice', { cache: 'no-store' });
-            if (r.ok) {
-              const list = await r.json();
-              if (Array.isArray(list) && list.length) this.TURN_SERVERS = list;
-            }
-          } catch (e) { /* optional */ }
-        },
-
-        newPeer(id) {
-          const opts = this.serverOptions();
-          const p = id ? new Peer(id, opts) : new Peer(opts);
-          p.on('call', (call) => this.onIncomingCall(call));
-          return p;
-        },
-
-        startHost(code) {
-          const peer = this.peer = this.newPeer(this.peerIdFor(code));
-          peer.on('open', () => this.setState('waiting'));
-          peer.on('connection', (c) => {
-            if (this.isOpen()) { // 1v1 only
-              c.on('open', () => { try { c.send({ type: 'full' }); } catch (e) {} setTimeout(() => c.close(), 300); });
-              return;
-            }
-            this.setupConn(c);
-          });
-          peer.on('disconnected', () => { try { peer.reconnect(); } catch (e) {} });
-          peer.on('error', (err) => {
-            if (err.type === 'unavailable-id') {
-              showToast('That room code is already in use — making a new one.');
-              LiveRoomEngine.createRoom();
-            } else if (err.type === 'network' || err.type === 'server-error' || err.type === 'socket-error') {
-              this.setState('local');
-            } else {
-              console.warn('PeerJS host error', err);
-            }
-          });
-        },
-
-        startGuest(code) {
-          const hostId = this.remoteId = this.peerIdFor(code);
-          const peer = this.peer = this.newPeer(null);
-          peer.on('open', () => this.connectToHost(hostId));
-          peer.on('disconnected', () => { try { peer.reconnect(); } catch (e) {} });
-          peer.on('error', (err) => {
-            if (err.type === 'peer-unavailable') {
-              this.setState('local');
-              showToast(`Room ${code} wasn't found online. If your friend is in this same browser, local mode still works.`);
-            } else if (err.type === 'network' || err.type === 'server-error' || err.type === 'socket-error') {
-              this.setState('local');
-            } else {
-              console.warn('PeerJS guest error', err);
-            }
-          });
-        },
-
-        connectToHost(hostId) {
-          if (!this.peer) return;
-          this.setState('connecting');
-          const c = this.peer.connect(hostId, { reliable: true, serialization: 'json' });
-          this.setupConn(c);
-          clearTimeout(this.guestTimer);
-          this.guestTimer = setTimeout(() => {
-            if (!this.isOpen() && this.state === 'connecting') {
-              this.setState('local');
-              showToast(`Couldn't reach room ${this.code}. Check the code, or try again.`);
-            }
-          }, 10000);
-        },
-
-        setupConn(c) {
-          this.conn = c;
-          this.remoteId = c.peer;
-          c.on('open', () => {
-            clearTimeout(this.guestTimer);
-            this.reconnects = 0;
-            this.setState('connected');
-            const L = LiveRoomEngine;
-            L.broadcast({ type: 'hello', name: L.getPlayerName() });
-            // Host's scramble becomes the shared scramble so both race the same one
-            if (this.role === 'host') L.broadcast({ type: 'scramble', name: L.getPlayerName(), scramble: AppState.scramble });
-            L.appendChat('System', 'Peer-to-peer link established.');
-            showToast('Opponent connected!');
-            this.refreshMedia(0);
-          });
-          c.on('data', (d) => LiveRoomEngine.handleRoomMessage(d));
-          c.on('close', () => this.onConnClosed(c));
-          c.on('error', (e) => console.warn('PeerJS conn error', e));
-        },
-
-        onConnClosed(c) {
-          if (this.conn !== c) return;
-          this.conn = null;
-          this.clearRemote();
-          if (this.outCall) { try { this.outCall.close(); } catch (e) {} this.outCall = null; }
-          if (!LiveRoomEngine.roomCode) return;
-          LiveRoomEngine.appendChat('System', 'Opponent disconnected.');
-          if (typeof BattleArena !== 'undefined') BattleArena.peerState.seenAt = 0;
-          if (this.role === 'host') {
-            this.setState('waiting');
-          } else if (this.reconnects < 3 && this.peer && !this.peer.destroyed) {
-            this.reconnects++;
-            this.setState('connecting');
-            setTimeout(() => { if (LiveRoomEngine.roomCode && !this.isOpen()) this.connectToHost(this.remoteId); }, 2000);
-          } else {
-            this.setState('error');
-          }
-        },
-
-        // ---------- media ----------
-        refreshMedia(delay = 200) {
-          clearTimeout(this.mediaTimer);
-          this.mediaTimer = setTimeout(() => {
-            if (!this.isOpen() || !this.peer) return;
-            const ms = LiveRoomEngine.mediaStream;
-            const live = ms ? ms.getTracks().filter(t => t.readyState === 'live') : [];
-            if (this.outCall) { try { this.outCall.close(); } catch (e) {} this.outCall = null; }
-            if (live.length) {
-              try { this.outCall = this.peer.call(this.remoteId, new MediaStream(live)); } catch (e) { console.warn(e); }
-            }
-          }, delay);
-        },
-
-        onIncomingCall(call) {
-          call.answer(); // receive-only; our own media goes out through outCall
-          if (this.inCall && this.inCall !== call) {
-            const old = this.inCall; this.inCall = call;
-            try { old.close(); } catch (e) {}
-          }
-          this.inCall = call;
-          call.on('stream', (stream) => this.setRemote(stream));
-          call.on('close', () => { if (this.inCall === call) { this.inCall = null; this.clearRemote(); } });
-        },
-
-        setRemote(stream) {
-          const vid = document.getElementById('remoteCubeVideo');
-          if (vid) {
-            vid.muted = true; // audio is played by the dedicated element below (avoids double audio)
-            vid.srcObject = stream.getVideoTracks().length ? stream : null;
-            if (vid.srcObject) vid.play?.().catch(() => {});
-          }
-          let au = document.getElementById('peerRemoteAudio');
-          if (!au) {
-            au = document.createElement('audio');
-            au.id = 'peerRemoteAudio'; au.autoplay = true; au.style.display = 'none';
-            document.body.appendChild(au);
-          }
-          au.srcObject = stream.getAudioTracks().length ? stream : null;
-          if (au.srcObject) {
-            au.play().catch(() => {
-              showToast('Tap anywhere to hear your opponent.');
-              document.addEventListener('pointerdown', () => au.play().catch(() => {}), { once: true });
-            });
-          }
-          const ba = document.getElementById('baRemoteVideo');
-          if (ba) ba.muted = true;
-        },
-
-        clearRemote() {
-          const vid = document.getElementById('remoteCubeVideo');
-          if (vid) vid.srcObject = null;
-          const au = document.getElementById('peerRemoteAudio');
-          if (au) au.srcObject = null;
-        },
-
-        stop(keepRole) {
-          clearTimeout(this.guestTimer); clearTimeout(this.mediaTimer);
-          if (this.outCall) { try { this.outCall.close(); } catch (e) {} this.outCall = null; }
-          if (this.inCall) { try { this.inCall.close(); } catch (e) {} this.inCall = null; }
-          if (this.conn) { const c = this.conn; this.conn = null; try { c.close(); } catch (e) {} }
-          if (this.peer) { const p = this.peer; this.peer = null; try { p.destroy(); } catch (e) {} }
-          this.clearRemote();
-          this.seen.clear();
-          if (!keepRole) { this.role = null; this.code = ''; this.state = 'off'; }
-        }
-      };
-
-      (function wirePeerNet() {
-        const L = LiveRoomEngine;
-
-        // 1) Transport: use the P2P data channel when linked, else the same-browser channel.
-        //    Every message gets an id so a message that arrives twice is only handled once.
-        const origBroadcast = L.broadcast.bind(L);
-        L.broadcast = function (msg) {
-          if (!msg) return;
-          msg._id = msg._id || (Date.now().toString(36) + Math.random().toString(36).slice(2, 8));
-          if (PeerNet.isOpen()) {
-            try { PeerNet.conn.send(msg); } catch (e) {}
-            return;
-          }
-          origBroadcast(msg);
-        };
-
-        const origHandle = L.handleRoomMessage.bind(L);
-        L.handleRoomMessage = function (data) {
-          if (data && data._id) {
-            if (PeerNet.seen.has(data._id)) return;
-            PeerNet.seen.add(data._id);
-            if (PeerNet.seen.size > 400) PeerNet.seen = new Set([...PeerNet.seen].slice(-200));
-          }
-          if (data && data.type === 'full') {
-            showToast('This room already has two players.');
-            return;
-          }
-          origHandle(data);
-        };
-
-        // 2) Lifecycle
-        const origConnect = L.connectToRoomChannel.bind(L);
-        L.connectToRoomChannel = function (code, label) {
-          origConnect(code, label);
-          PeerNet.start(code, label);
-        };
-        const origLeave = L.leaveRoom.bind(L);
-        L.leaveRoom = function () {
-          PeerNet.stop();
-          origLeave();
-        };
-
-        // 3) Media: re-send our cam / mic to the opponent whenever it changes
-        ['toggleCamera', 'toggleMic'].forEach((fn) => {
-          const orig = L[fn].bind(L);
-          L[fn] = async function (...args) {
-            const r = await orig(...args);
-            PeerNet.refreshMedia();
-            return r;
-          };
-        });
-
-        // 4) Host keeps both players on the same scramble after every finished round
-        const origEval = L.evaluateRound.bind(L);
-        L.evaluateRound = function () {
-          const before = [L.myLastTime, L.peerLastTime];
-          origEval();
-          if (before[0] !== null && before[1] !== null && PeerNet.role === 'host' && PeerNet.isOpen()) {
-            setTimeout(() => L.syncScrambleToRoom(), 600);
-          }
-        };
-
-        // 5) Shareable invite link  (…/CubePulse.html#room=CUBE-1234)
-        L.copyInviteInfo = function () {
-          const code = document.getElementById('roomCodeInput').value.trim() || this.roomCode;
-          if (!code) { showToast('Create a room first.'); return; }
-          const link = `${location.href.split('#')[0]}#room=${encodeURIComponent(code)}`;
-          const text = `Join my CubiZenn 1v1 Room! Code: ${code}\n${link}`;
-          const fallback = () => {
-            const ta = document.createElement('textarea');
-            ta.value = text; document.body.appendChild(ta); ta.select();
-            try { document.execCommand('copy'); } catch (e) {}
-            document.body.removeChild(ta);
-          };
-          if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).catch(fallback);
-          else fallback();
-          showToast(`Copied invite link for ${code}!`);
-        };
-
-        window.addEventListener('beforeunload', () => PeerNet.stop());
-
-        // 6) Open an invite link: auto-join the room from the URL
-        const tryAutoJoin = () => {
-          const m = /[#&]room=([A-Za-z0-9-]+)/.exec(location.hash || '');
-          if (!m || L.roomCode) return;
-          document.getElementById('roomCodeInput').value = m[1].toUpperCase();
-          L.joinRoom();
-        };
-        if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', () => setTimeout(tryAutoJoin, 400));
-        else setTimeout(tryAutoJoin, 400);
       })();
 
       const _origStopTimer = TimerController.stopTimer.bind(TimerController);
